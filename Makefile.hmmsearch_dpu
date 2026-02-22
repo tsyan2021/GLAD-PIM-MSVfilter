@@ -1,0 +1,67 @@
+SHELL := /bin/sh
+CC    := gcc
+AR    := /usr/bin/ar
+
+CFLAGS_COMMON := -O3 -pthread -DHAVE_CONFIG_H
+INC_SRC       := -I../easel -I../easel -I. -I. -I../libdivsufsort
+
+DBG_FLAGS := -g
+SSE_FLAGS := -msse4.1
+
+DPU_CFLAGS := $(shell dpu-pkg-config --cflags dpu 2>/dev/null)
+DPU_LIBS   := $(shell dpu-pkg-config --libs dpu 2>/dev/null)
+
+EASEL_LIB      := ../easel/libeasel.a
+DIVSUFSORT_LIB := ../libdivsufsort/libdivsufsort.a
+HMMER_LIB      := ./libhmmer.a
+
+.PHONY: all deps base_hmmer overwrite_libhmmer hmmsearch clean
+
+all: hmmsearch
+
+deps: $(EASEL_LIB) $(DIVSUFSORT_LIB)
+
+$(EASEL_LIB):
+	$(MAKE) -C ../easel all
+
+$(DIVSUFSORT_LIB):
+	$(MAKE) -C ../libdivsufsort all
+
+# ---- 先確保 libhmmer.a 的大部分都在（不 build 其他可執行檔） ----
+base_hmmer: deps
+	$(MAKE) -f Makefile libhmmer.a
+
+	$(MAKE) impl_sse/msvfilter.o
+
+	$(MAKE) -C impl_sse libhmmer-impl.stamp
+
+# ---- 你的 DPU 版 msvfilter.o ----
+impl_sse/msvfilter.o: impl_sse/msvfilter.c
+	$(CC) --std=c99 $(CFLAGS_COMMON) $(DBG_FLAGS) $(SSE_FLAGS) \
+	  -I../easel -I../easel -I. -I.. -I../src -I./.. \
+	  -c $< -o $@ \
+	  $(DPU_CFLAGS)
+
+# ---- 你的 p7_pipeline.o（照原本 flags）----
+p7_pipeline.o: p7_pipeline.c
+	$(CC) $(CFLAGS_COMMON) $(INC_SRC) -c $< -o $@
+
+# ---- 把兩個覆蓋進 libhmmer.a ----
+overwrite_libhmmer: base_hmmer p7_pipeline.o
+	$(AR) r ./libhmmer.a impl_sse/msvfilter.o
+	$(AR) r ./libhmmer.a p7_pipeline.o
+
+# ---- hmmsearch.o (你的 DPU 版) ----
+hmmsearch.o: hmmsearch.c overwrite_libhmmer
+	$(CC) $(CFLAGS_COMMON) $(INC_SRC) $(DBG_FLAGS) $(SSE_FLAGS) \
+	  -c $< -o $@ \
+	  $(DPU_CFLAGS)
+
+# ---- link hmmsearch ----
+hmmsearch: hmmsearch.o overwrite_libhmmer
+	$(CC) $(CFLAGS_COMMON) -L../easel -L../libdivsufsort -L. \
+	  -o $@ hmmsearch.o -lhmmer -leasel -ldivsufsort -lpthread -lm \
+	  $(DBG_FLAGS) $(DPU_LIBS)
+
+clean:
+	rm -f hmmsearch hmmsearch.o p7_pipeline.o impl_sse/msvfilter.o
