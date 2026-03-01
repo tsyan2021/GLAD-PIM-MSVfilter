@@ -39,7 +39,7 @@
 #include <dpu_log.h>
 
 #ifndef DPU_BINARY
-#define DPU_BINARY "./test"
+#define DPU_BINARY "./PIM-MSVfilter"
 #endif
 
 #include <smmintrin.h>		/* SSE  */
