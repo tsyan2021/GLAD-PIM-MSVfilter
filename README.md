@@ -16,14 +16,13 @@ HMM profiles (`.hmm`) and FASTA sequence databases (`.fasta`).
 You need to clone this repository, then clone Easel (a required dependency) into
 the project directory, then build the host-side binary (`hmmsearch_dpu`) using
 the provided Makefile.
+
 % git clone https://github.com/tsyan2021/GLAD-PIM-MSVfilter.git
-
-% cd GLAD-PIM-MSVfilter
-% git clone https://github.com/EddyRivasLab/easel
-
-% autoconf
-% ./configure
-% (cd src; make -f Makefile.hmmsearch_dpu -j)
+  % cd GLAD-PIM-MSVfilter
+  % git clone https://github.com/EddyRivasLab/easel
+  % autoconf
+  % ./configure
+  % (cd src; make -f Makefile.hmmsearch_dpu -j)
 
 After a successful build, the executable `hmmsearch_dpu` will be created under
 `src/`.
