@@ -1,87 +1,75 @@
-## HMMER - biological sequence analysis using profile HMMs
+## GLAD-PIM-MSVfilter — HMMER hmmsearch accelerated with UPMEM DPU (PIM MSV filter)
 
 ![](http://img.shields.io/badge/license-BSD-brightgreen.svg)
 
-[HMMER](http://hmmer.org) searches biological sequence databases for
-homologous sequences, using either single sequences or multiple
-sequence alignments as queries. HMMER implements a technology called
-"profile hidden Markov models" (profile HMMs). HMMER is used by many
-protein family domain databases and large-scale annotation pipelines,
-including many members of the
-[InterPro Consortium](http://ebi.ac.uk/interpro/).
+GLAD-PIM-MSVfilter provides a **DPU-accelerated** variant of HMMER’s `hmmsearch`,
+named **`hmmsearch_dpu`**, using a hybrid CPU+DPU execution model. The DPU side
+runs a PIM-optimized MSV filter kernel compiled into a DPU binary (**`PIM-MSVfilter`**).
 
-To obtain HMMER releases, visit [hmmer.org](http://hmmer.org).
+This repository is intended for building and running `hmmsearch_dpu` against
+HMM profiles (`.hmm`) and FASTA sequence databases (`.fasta`).
 
-To participate in HMMER development, visit us at
-[github](https://github.com/EddyRivasLab/hmmer).  HMMER development
-also depends on the lab's Easel library, at
-[github](https://github.com/EddyRivasLab/easel).
+---
 
+### to clone and build `hmmsearch_dpu` from github:
 
-### to download and build the current source code release:
+You need to clone this repository, then clone Easel (a required dependency) into
+the project directory, then build the host-side binary (`hmmsearch_dpu`) using
+the provided Makefile.
+% git clone https://github.com/tsyan2021/GLAD-PIM-MSVfilter.git
 
-```
-   % wget http://eddylab.org/software/hmmer/hmmer.tar.gz
-   % tar zxf hmmer.tar.gz
-   % cd hmmer-3.4
-   % ./configure --prefix /your/install/path   # replace /your/install/path with what you want, obv 
-   % make
-   % make check                                # optional: run automated tests
-   % make install                              # optional: install HMMER programs, man pages
-   % (cd easel; make install)                  # optional: install Easel tools
-``` 
+% cd GLAD-PIM-MSVfilter
+% git clone https://github.com/EddyRivasLab/easel
 
-Executable programs will be installed in `/your/install/path/bin`. If
-you leave this optional `./configure` argument off, the default prefix
-is `/usr/local`.
+% autoconf
+% ./configure
+% (cd src; make -f Makefile.hmmsearch_dpu -j)
 
-Files to read in the source directory:
+After a successful build, the executable `hmmsearch_dpu` will be created under
+`src/`.
 
-   * INSTALL - brief installation instructions.
-   * Userguide.pdf - the HMMER User's Guide.
+---
 
-To get started after installation, see the Tutorial section in the
-HMMER User's Guide (Userguide.pdf).
+### to build the DPU binary (PIM MSV filter):
 
+Compile the DPU-side program from `PIM-MSVfilter.c`, specifying the number of
+tasklets:
+% dpu-upmem-dpurte-clang -DNR_TASKLETS=<tasklets number> -g -O2 -o PIM-MSVfilter PIM-MSVfilter.c
 
+Example:
+% cd src
+% ./hmmbuild <hmm file> <alignment input>
 
-### to clone a copy of HMMER3 source from github:
+`<alignment input>` is typically a Stockholm file (`.sto`) or another supported
+alignment format.
 
-The tarball way, above, is a better way to install HMMER (it includes
-a precompiled Userguide.pdf, for example), but you can also clone our
-github repo. You need to clone both the HMMER and Easel repositories,
-as follows:
+---
 
-```
-   % git clone https://github.com/EddyRivasLab/hmmer
-   % cd hmmer
-   % git clone https://github.com/EddyRivasLab/easel
-   % autoconf
-```
+### to run `hmmsearch_dpu`:
 
-and to build:
+**Important:** Place `hmmsearch_dpu` and the DPU binary `PIM-MSVfilter` in the
+same directory before running.
 
-```bash
-   % ./configure
-   % make
-```
+Command template:
+% ./hmmsearch_dpu --cpu 8 <hmm file> <sequences fasta> > <output>
 
-Our [git workflow](https://github.com/EddyRivasLab/hmmer/wiki/Git-workflow)
-includes three main branches:
+Notes on `--cpu`:
+- `--cpu 0`  : workload is executed entirely on the DPU
+- `--cpu >0` : use multiple CPU threads (hybrid CPU+DPU execution)
 
- * **master** is the stable branch for HMMER3 releases (including when
-   H3 is released as a library inside Infernal)
- * **develop** is the HMMER3 development branch
- * **h4-develop** is the HMMER4 development branch.
+---
 
-To build the most recent official release, leave both HMMER and Easel
-on their default **master** branch.  To contribute to HMMER3
-development, you want to be on the **develop** branches. If you want
-to send us a pull request on GitHub, please base your changes on our
-**develop** branches.
+### important tuning notes:
 
+**(1) workload split & DPU count (host-side)**
+- In `hmmsearch_dpu.c`, workload split ratio can be adjusted via a `#define ratio`.
+- The number of DPUs used is controlled by `dpu_num`.
 
-### to report a problem:
+**(2) switching to a different model**
+When switching to a different HMM model, you must manually adjust `N_STATE` in
+`PIM-MSVfilter.c`:
 
-Visit our
-[issues tracking page at github](https://github.com/EddyRivasLab/hmmer/issues).
+- `N_STATE` must be a multiple of **16**
+- `N_STATE` must be **>= total HMM states** (the model length `mlen` from `hmmbuild` output)
+
+---
