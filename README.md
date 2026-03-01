@@ -1,6 +1,4 @@
-## GLAD-PIM-MSVfilter — HMMER hmmsearch accelerated with UPMEM DPU (PIM MSV filter)
-
-![](http://img.shields.io/badge/license-BSD-brightgreen.svg)
+## GLAD-PIM-MSVfilter
 
 GLAD-PIM-MSVfilter provides a DPU-accelerated variant of HMMER’s `hmmsearch`,
 named `hmmsearch_dpu`, using a hybrid CPU+DPU execution model. The DPU side runs
