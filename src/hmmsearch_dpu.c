@@ -39,7 +39,7 @@
 #include <dpu_log.h>
 
 #ifndef DPU_BINARY
-#define DPU_BINARY "./PIM-MSVfilter"
+#define DPU_BINARY "./test"
 #endif
 
 #include <smmintrin.h>		/* SSE  */
@@ -47,6 +47,9 @@
 #include <malloc.h>
 #include <errno.h>
 #include <time.h>
+
+#define ratio 0.1
+#define dpu_num 2042
 
 typedef struct {
 #ifdef HMMER_THREADS
@@ -567,7 +570,7 @@ serial_master(ESL_GETOPTS *go, struct cfg_s *cfg)
           }
         }
 
-        half = n_total * 0.1;
+        half = n_total * ratio;
         rest = n_total - half;
 
         sstatus = serial_loop(&info[0], dbfp, half);
@@ -1379,13 +1382,13 @@ serial_loop(WORKER_INFO *info, ESL_SQFILE *dbfp, int n_targetseqs)
 
   //DPU single code
   struct dpu_set_t set, dpu;
-  uint32_t nr_dpus = 2042, each_dpu;
+  uint32_t nr_dpus = dpu_num, each_dpu;
 
   DPU_ASSERT(dpu_alloc(nr_dpus, NULL, &set));
   DPU_ASSERT(dpu_load(set, DPU_BINARY, NULL));
   DPU_ASSERT(dpu_get_nr_dpus(set, &nr_dpus));
 
-  fprintf(stderr, "nr_dpus %d\n", nr_dpus);
+  //fprintf(stderr, "nr_dpus %d\n", nr_dpus);
 
   int max_seq = max_seq_per_dpu * nr_dpus;
   int *L = malloc(max_seq * sizeof(int));
@@ -1417,11 +1420,11 @@ serial_loop(WORKER_INFO *info, ESL_SQFILE *dbfp, int n_targetseqs)
   for (int i = 0; i < max_seq; i++)
     tmp[i] = esl_sq_CreateDigital(info->om->abc);
 
-  fprintf(stderr, "Q = %d\n", Q);
+  //fprintf(stderr, "Q = %d\n", Q);
 
   while ( (n_targetseqs==-1 || total_done < n_targetseqs) &&  (sstatus = esl_sqio_Read(dbfp, dbsq)) == eslOK )
   {
-    fprintf(stderr, "round %d\n", ++round_cnt);
+    //fprintf(stderr, "round %d\n", ++round_cnt);
 
     esl_sq_Copy(dbsq, tmp[0]);
     esl_sq_Reuse(dbsq);
@@ -1594,12 +1597,12 @@ serial_loop(WORKER_INFO *info, ESL_SQFILE *dbfp, int n_targetseqs)
         uint64_t sidx = chunk_seq_cnt[cur_dpu]++;
         L_tmp[(size_t)max_seq_per_dpu * (size_t)cur_dpu + (size_t)sidx] = L[i];
 
-        if (i == seq_cnt - 1) {
-          fprintf(stderr, "cur_dpu: %d\n", cur_dpu);
-          fprintf(stderr, "used, LIMIT: %lld, %lld\n", used, LIMIT);
-          fprintf(stderr, "curr_len: %d\n", this_len);
-          fprintf(stderr, "curr_seq: %d\n", seq_cnt);
-        }
+        // if (i == seq_cnt - 1) {
+        //   fprintf(stderr, "cur_dpu: %d\n", cur_dpu);
+        //   fprintf(stderr, "used, LIMIT: %lld, %lld\n", used, LIMIT);
+        //   fprintf(stderr, "curr_len: %d\n", this_len);
+        //   fprintf(stderr, "curr_seq: %d\n", seq_cnt);
+        // }
     }
 
     // ===== end sequential packing =====
@@ -1680,7 +1683,7 @@ serial_loop(WORKER_INFO *info, ESL_SQFILE *dbfp, int n_targetseqs)
     // }  
     // fclose(fp);
     
-    fprintf(stderr, "DPU_start\n");
+    //fprintf(stderr, "DPU_start\n");
 
     // 記錄開始時間
     clock_gettime(CLOCK_MONOTONIC, &t_start);
@@ -1732,7 +1735,7 @@ serial_loop(WORKER_INFO *info, ESL_SQFILE *dbfp, int n_targetseqs)
     // 記錄結束時間
     clock_gettime(CLOCK_MONOTONIC, &t_end);
     
-    fprintf(stderr, "DPU_end\n");
+    //fprintf(stderr, "DPU_end\n");
 
     // 計算並印出耗時
     elapsed_ms = timespec_diff_ms(&t_start, &t_end);
