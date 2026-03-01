@@ -8,6 +8,7 @@ INC_SRC       := -I../easel -I../easel -I. -I. -I../libdivsufsort
 DBG_FLAGS := -g
 SSE_FLAGS := -msse4.1
 
+# DPU flags：compile 用 cflags；link 用 libs
 DPU_CFLAGS := $(shell dpu-pkg-config --cflags dpu 2>/dev/null)
 DPU_LIBS   := $(shell dpu-pkg-config --libs dpu 2>/dev/null)
 
@@ -15,9 +16,10 @@ EASEL_LIB      := ../easel/libeasel.a
 DIVSUFSORT_LIB := ../libdivsufsort/libdivsufsort.a
 HMMER_LIB      := ./libhmmer.a
 
-.PHONY: all deps base_hmmer overwrite_libhmmer hmmsearch clean
+.PHONY: all deps base_hmmer overwrite_libhmmer hmmsearch_dpu clean
 
-all: hmmsearch
+# 改：預設產出 DPU 版 binary
+all: hmmsearch_dpu
 
 deps: $(EASEL_LIB) $(DIVSUFSORT_LIB)
 
@@ -27,12 +29,15 @@ $(EASEL_LIB):
 $(DIVSUFSORT_LIB):
 	$(MAKE) -C ../libdivsufsort all
 
-# ---- 先確保 libhmmer.a 的大部分都在（不 build 其他可執行檔） ----
+# ---- 先確保 libhmmer.a 與 impl_sse 其他物件都已經有 ----
 base_hmmer: deps
+	# 只 build libhmmer.a (不編其他可執行檔)
 	$(MAKE) -f Makefile libhmmer.a
 
+	# 关键：先用 DPU flags 把 msvfilter.o 做出來，避免 impl_sse 用原本 flags 編它時缺 dpu.h
 	$(MAKE) impl_sse/msvfilter.o
 
+	# 再去編 impl_sse 其他檔（stamp 會看到 msvfilter.o 已經最新，就不會重編）
 	$(MAKE) -C impl_sse libhmmer-impl.stamp
 
 # ---- 你的 DPU 版 msvfilter.o ----
@@ -42,7 +47,7 @@ impl_sse/msvfilter.o: impl_sse/msvfilter.c
 	  -c $< -o $@ \
 	  $(DPU_CFLAGS)
 
-# ---- 你的 p7_pipeline.o（照原本 flags）----
+# ---- pipeline（照原本）----
 p7_pipeline.o: p7_pipeline.c
 	$(CC) $(CFLAGS_COMMON) $(INC_SRC) -c $< -o $@
 
@@ -51,17 +56,19 @@ overwrite_libhmmer: base_hmmer p7_pipeline.o
 	$(AR) r ./libhmmer.a impl_sse/msvfilter.o
 	$(AR) r ./libhmmer.a p7_pipeline.o
 
-# ---- hmmsearch.o (你的 DPU 版) ----
-hmmsearch.o: hmmsearch.c overwrite_libhmmer
+# ==============================
+# 改：用 hmmsearch_dpu.c 產生 hmmsearch_dpu.o
+# ==============================
+hmmsearch_dpu.o: hmmsearch_dpu.c overwrite_libhmmer
 	$(CC) $(CFLAGS_COMMON) $(INC_SRC) $(DBG_FLAGS) $(SSE_FLAGS) \
 	  -c $< -o $@ \
 	  $(DPU_CFLAGS)
 
-# ---- link hmmsearch ----
-hmmsearch: hmmsearch.o overwrite_libhmmer
+# 改：link 出 hmmsearch_dpu
+hmmsearch_dpu: hmmsearch_dpu.o overwrite_libhmmer
 	$(CC) $(CFLAGS_COMMON) -L../easel -L../libdivsufsort -L. \
-	  -o $@ hmmsearch.o -lhmmer -leasel -ldivsufsort -lpthread -lm \
+	  -o $@ hmmsearch_dpu.o -lhmmer -leasel -ldivsufsort -lpthread -lm \
 	  $(DBG_FLAGS) $(DPU_LIBS)
 
 clean:
-	rm -f hmmsearch hmmsearch.o p7_pipeline.o impl_sse/msvfilter.o
+	rm -f hmmsearch_dpu hmmsearch_dpu.o p7_pipeline.o impl_sse/msvfilter.o
