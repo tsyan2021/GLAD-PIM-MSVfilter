@@ -33,21 +33,6 @@
 
 #include "hmmer.h"
 
-//DPU header
-#include <assert.h>
-#include <dpu.h>
-#include <dpu_log.h>
-
-#ifndef DPU_BINARY
-#define DPU_BINARY "./test"
-#endif
-
-#include <smmintrin.h>		/* SSE  */
-
-#include <malloc.h>
-#include <errno.h>
-#include <time.h>
-
 typedef struct {
 #ifdef HMMER_THREADS
   ESL_WORK_QUEUE   *queue;
@@ -284,29 +269,6 @@ output_header(FILE *ofp, const ESL_GETOPTS *go, char *hmmfile, char *seqfile)
   if (fprintf(ofp, "# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -\n\n")                                                    < 0) ESL_EXCEPTION_SYS(eslEWRITE, "write failed");
   return eslOK;
 }
-
-#ifdef HMMER_THREADS
-static int
-count_targets_from_here(ESL_SQFILE *dbfp, ESL_ALPHABET *abc, int n_targetseqs)
-{
-  ESL_SQ *sq = esl_sq_CreateDigital(abc);
-  int64_t n = 0;
-  int sstatus = eslOK;
-
-  while ((n_targetseqs < 0 || n < n_targetseqs) &&
-         (sstatus = esl_sqio_ReadInfo(dbfp, sq)) == eslOK)
-  {
-    n++;
-    esl_sq_Reuse(sq);
-  }
-
-  esl_sq_Destroy(sq);
-
-  if (sstatus == eslEOF) return (int)n;
-  if (sstatus == eslOK)  return (int)n;   // n_targetseqs 到了
-  return -1;                              // error
-}
-#endif
 
 int
 main(int argc, char **argv)
@@ -547,43 +509,11 @@ serial_master(ESL_GETOPTS *go, struct cfg_s *cfg)
       }
 
 #ifdef HMMER_THREADS
-      if (ncpus > 0)
-      {
-        int n_total = -1;
-        int half    = -1;
-        int rest    = -1;
-
-        if (cfg->n_targetseq != -1) {
-          n_total = cfg->n_targetseq;
-        } else {
-          n_total = count_targets_from_here(dbfp, abc, -1);
-          if (n_total < 0) esl_fatal("count_targets_from_here() failed");
-
-          if (cfg->firstseq_key != NULL) {
-            sstatus = esl_sqfile_PositionByKey(dbfp, cfg->firstseq_key);
-            if (sstatus != eslOK) esl_fatal("Failure resetting restrictdb_stkey after counting");
-          } else {
-            esl_sqfile_Position(dbfp, 0);
-          }
-        }
-
-        half = n_total * 0.1;
-        rest = n_total - half;
-
-        sstatus = serial_loop(&info[0], dbfp, half);
-        if (sstatus != eslOK && sstatus != eslEOF)
-          esl_fatal("serial_loop failed with status %d", sstatus);
-
-        sstatus = thread_loop(threadObj, queue, dbfp, rest);
-      }
-      else
-      {
-        sstatus = serial_loop(info, dbfp, cfg->n_targetseq);
-      }
+      if (ncpus > 0)  sstatus = thread_loop(threadObj, queue, dbfp, cfg->n_targetseq);
+      else            sstatus = serial_loop(info, dbfp, cfg->n_targetseq);
 #else
       sstatus = serial_loop(info, dbfp, cfg->n_targetseq);
 #endif
-
       switch(sstatus)
       {
       case eslEFORMAT:
@@ -1288,7 +1218,7 @@ mpi_worker(ESL_GETOPTS *go, struct cfg_s *cfg)
 	      p7_pli_NewSeq(pli, dbsq);
 	      p7_bg_SetLength(bg, dbsq->n);
 	      p7_oprofile_ReconfigLength(om, dbsq->n);
-        
+      
 	      p7_Pipeline(pli, om, bg, dbsq, NULL, th);
 
 	      esl_sq_Reuse(dbsq);
@@ -1355,463 +1285,31 @@ mpi_worker(ESL_GETOPTS *go, struct cfg_s *cfg)
 }
 #endif /*HMMER_MPI*/
 
-static double timespec_diff_ms(struct timespec *start, struct timespec *end) { 
-  double sec = (double)(end->tv_sec - start->tv_sec); 
-  double nsec = (double)(end->tv_nsec - start->tv_nsec); 
-  return sec * 1e3 + nsec / 1e6; 
-}
-
 static int
 serial_loop(WORKER_INFO *info, ESL_SQFILE *dbfp, int n_targetseqs)
 {
   int      sstatus;
   ESL_SQ   *dbsq     = NULL;   /* one target sequence (digital)  */
-  int seq_cnt = 0, round_cnt = 0, Q = p7O_NQB(info->om->M);
-  int total_done = 0;
-  long long L_curr = 0;
-  u_int8_t rsc_test[27][Q*16]; //hmm
-  long long max_len = 2013265920;
-  int max_seq_per_dpu = 10000;
-  struct mallinfo mi = mallinfo();
-  struct timespec t_start, t_end;
-  double elapsed_ms;
-  float len_parameter = 1.012;
-
-  //DPU single code
-  struct dpu_set_t set, dpu;
-  uint32_t nr_dpus = 2042, each_dpu;
-
-  DPU_ASSERT(dpu_alloc(nr_dpus, NULL, &set));
-  DPU_ASSERT(dpu_load(set, DPU_BINARY, NULL));
-  DPU_ASSERT(dpu_get_nr_dpus(set, &nr_dpus));
-
-  fprintf(stderr, "nr_dpus %d\n", nr_dpus);
-
-  int max_seq = max_seq_per_dpu * nr_dpus;
-  int *L = malloc(max_seq * sizeof(int));
-  float *usc = malloc(max_seq * sizeof(float));
-
-  ESL_SQ **tmp = malloc(max_seq * sizeof(ESL_SQ *));
-  uint16_t * ans = malloc(nr_dpus * max_seq_per_dpu * sizeof(*ans));
+  int seq_cnt = 0;
 
   dbsq = esl_sq_CreateDigital(info->om->abc);
 
-  //提出 hmm 
-  __m128i *rsc;
-  int imm = 0;
-
-  for (int j = 0; j < 27; j++)
+  /* Main loop: */
+  while ( (n_targetseqs==-1 || seq_cnt<n_targetseqs) &&  (sstatus = esl_sqio_Read(dbfp, dbsq)) == eslOK)
   {
-    rsc = info->om->rbv[j];
-
-    for (int q = 0; q < Q; q++)
-    {
-      for (imm = 0; imm < 16; imm++)
-      {
-        rsc_test[j][q*16 + imm] = (uint8_t)_mm_extract_epi8(*rsc, imm);
-      }
-      rsc++;
-    }
-  }
-
-  for (int i = 0; i < max_seq; i++)
-    tmp[i] = esl_sq_CreateDigital(info->om->abc);
-
-  fprintf(stderr, "Q = %d\n", Q);
-
-  while ( (n_targetseqs==-1 || total_done < n_targetseqs) &&  (sstatus = esl_sqio_Read(dbfp, dbsq)) == eslOK )
-  {
-    fprintf(stderr, "round %d\n", ++round_cnt);
-
-    esl_sq_Copy(dbsq, tmp[0]);
-    esl_sq_Reuse(dbsq);
-    L_curr += tmp[0]->n;
-    seq_cnt++;
-
-    while (L_curr < max_len && seq_cnt < max_seq && (n_targetseqs==-1 || total_done+seq_cnt < n_targetseqs) &&  (sstatus = esl_sqio_Read(dbfp, dbsq)) == eslOK) 
-    {
-        //先讀會直接跳過 sequence 導致漏算
-        esl_sq_Copy(dbsq, tmp[seq_cnt]);
-        esl_sq_Reuse(dbsq);
-        L_curr += tmp[seq_cnt]->n;
-        seq_cnt++;
-        //fprintf(stderr, "seq: %d\n", seq_cnt);
-    }
-
-    uint8_t *hmm_score = malloc(seq_cnt * 8);
-    if (hmm_score == NULL)
-    {
-      perror("Error: malloc for hmm_score failed\n");
-      fprintf(stderr, "failed: %s (errno=%d)\n", strerror(errno), errno);
-      exit(1);
-    }
-
-    //pipeline preprocessing
-
-    for (int i = 0; i < seq_cnt; i++)
-    {
-      //fprintf(stderr, "test: %d\n", i);
-      //fprintf(stderr, "L_curr: %d\n", L_curr);
-      p7_pli_NewSeq(info->pli, tmp[i]);
-      p7_bg_SetLength(info->bg, tmp[i]->n);
-      p7_oprofile_ReconfigLength(info->om, tmp[i]->n);
-
-      L[i] = tmp[i]->n;
-
-      // fetch 1.B_to_M, 2.base_offset, 3.bias, 4.E->C cost, 5.through B_to_M cost
-      hmm_score[i * 8 + 0] = (int8_t) info->om->base_b - (int8_t) info->om->tjb_b - (int8_t) info->om->tbm_b;
-      hmm_score[i * 8 + 1] = (int8_t) info->om->base_b;
-      hmm_score[i * 8 + 2] = (int8_t) info->om->bias_b;
-      hmm_score[i * 8 + 3] = (int8_t) info->om->tec_b;
-      hmm_score[i * 8 + 4] = (int8_t) info->om->tjb_b + (int8_t) info->om->tbm_b;
-    }
-    //fprintf(stderr, "L_MAX %d, L_curr: %lld\n", L_MAX, L_curr);
-
-    //MSV_filter
-
-    /*
-    for (int i = 0; i < 27; i++)
-    {
-      for (int j = 0; j < 128; j++)
-      {
-        printf("%d ", rsc_test[i][j]);
-      }
-      printf("\n");
-    }*/
-    
-    // MSV_filter prerpocessing
-    if (Q > info->pli->oxf->allocQ16)  ESL_EXCEPTION(eslEINVAL, "DP matrix allocated too small");
-    info->pli->oxf->M   = info->om->M;
-
-    // for (int i = 0; i < seq_cnt; i++) 
-    // { 
-    //   for (int j = 1; j < L[i]; j++) {
-    //     if (tmp[i]->dsq[j] > symbol_max) symbol_max =  tmp[i]->dsq[j];
-    //     if (tmp[i]->dsq[j] < symbol_min) symbol_min =  tmp[i]->dsq[j];
-    //   }
-    // }
-
-    int N_CHUNKS = nr_dpus, CHUNK_CAP = max_len/(nr_dpus-8);
-    CHUNK_CAP = CHUNK_CAP+8-CHUNK_CAP%8;
-    long long write_ptr[N_CHUNKS];
-
-    uint64_t chunk_seq_cnt[N_CHUNKS];
-
-    uint8_t *seq_tmp = malloc(CHUNK_CAP * (N_CHUNKS + 2));
-    int *L_tmp = malloc(max_seq * sizeof(int));
-
-    if (seq_tmp == NULL)
-    {
-      perror("Error: malloc for seq_tmp failed\n");
-      fprintf(stderr, "failed: %s (errno=%d)\n", strerror(errno), errno);
-      exit(1);
-    }
-
-    clock_gettime(CLOCK_MONOTONIC, &t_start);
-    
-    // ===== sequential first-fit packing =====
-    
-    // 你前面 L_curr 在讀 seq 時累加的是 sum(tmp[i]->n)
-    long long total_res   = L_curr * len_parameter;
-    long long total_bytes = total_res + seq_cnt;        // sum(L[i]+1) 近似正確（+1 是 terminator）
-
-    long long LIMIT = (total_bytes + nr_dpus - 1) / nr_dpus;
-    LIMIT = (LIMIT + 7) & ~7LL;                         // 8-byte align
-    if (LIMIT > CHUNK_CAP) LIMIT = CHUNK_CAP;
-
-    memset(chunk_seq_cnt, 0, sizeof(uint64_t) * N_CHUNKS);
-
-    // write_ptr 是「絕對 offset」，基底是 dpu*CHUNK_CAP
-    for (int k = 0; k < N_CHUNKS; k++) {
-        write_ptr[k] = (long long)k * (long long)CHUNK_CAP;
-    }
-
-    int cur_dpu = 0;
-
-    for (int i = 0; i < seq_cnt; i++) {
-        int this_len = L[i] + 1;
-
-        if (this_len > CHUNK_CAP) {
-            fprintf(stderr, "Error: seq %d len %d > CHUNK_CAP %d\n", i, this_len, CHUNK_CAP);
-            free(seq_tmp);
-            return 1;
-        }
-
-        long long base = (long long)cur_dpu * (long long)CHUNK_CAP;
-        long long used = write_ptr[cur_dpu] - base;
-
-        // 非最後一顆：塞了超 LIMIT 就換下一顆
-        if (cur_dpu < (int)nr_dpus - 1) {
-            if (used + this_len > LIMIT) {
-                cur_dpu++;
-                base = (long long)cur_dpu * (long long)CHUNK_CAP;
-                used = write_ptr[cur_dpu] - base;
-            }
-        }
-
-        // 控制每顆最多 max_seq_per_dpu 條（不然 L_tmp / hmm_score 對應會炸）
-        if (chunk_seq_cnt[cur_dpu] >= (uint64_t)max_seq_per_dpu) {
-            if (cur_dpu < (int)nr_dpus - 1) {
-                cur_dpu++;
-                base = (long long)cur_dpu * (long long)CHUNK_CAP;
-                used = write_ptr[cur_dpu] - base;
-            } else {
-                fprintf(stderr, "Error: last DPU exceeds max_seq_per_dpu=%d\n", max_seq_per_dpu);
-                free(seq_tmp);
-                return 1;
-            }
-        }
-
-        // 不管是不是最後一顆，都不能超過 CHUNK_CAP（DPU buffer 放不下）
-        if (used + this_len > CHUNK_CAP) {
-            if (cur_dpu < (int)nr_dpus - 1) {
-                cur_dpu++;
-                base = (long long)cur_dpu * (long long)CHUNK_CAP;
-                used = write_ptr[cur_dpu] - base;
-                if (used + this_len > CHUNK_CAP) {
-                    fprintf(stderr, "Error: DPU %d overflow CHUNK_CAP\n", cur_dpu);
-                    free(seq_tmp);
-                    return 1;
-                }
-            } else {
-                fprintf(stderr, "cur_dpu: %d\n", cur_dpu);
-                fprintf(stderr, "used, LIMIT: %lld, %lld\n", used, LIMIT);
-                fprintf(stderr, "curr_len: %d\n", this_len);
-                fprintf(stderr, "curr_seq: %d\n", seq_cnt);
-                fprintf(stderr, "Error: last DPU overflow CHUNK_CAP\n");
-                free(seq_tmp);
-                return 1;
-            }
-        }
-
-        // write seq into seq_tmp
-        size_t wp = (size_t)write_ptr[cur_dpu];
-        memcpy(seq_tmp + wp, tmp[i]->dsq + 1, (size_t)L[i]);
-        seq_tmp[wp + L[i]] = 255;
-        write_ptr[cur_dpu] += this_len;
-
-        // mapping + L list for this DPU
-        uint64_t sidx = chunk_seq_cnt[cur_dpu]++;
-        L_tmp[(size_t)max_seq_per_dpu * (size_t)cur_dpu + (size_t)sidx] = L[i];
-
-        if (i == seq_cnt - 1) {
-          fprintf(stderr, "cur_dpu: %d\n", cur_dpu);
-          fprintf(stderr, "used, LIMIT: %lld, %lld\n", used, LIMIT);
-          fprintf(stderr, "curr_len: %d\n", this_len);
-          fprintf(stderr, "curr_seq: %d\n", seq_cnt);
-        }
-    }
-
-    // ===== end sequential packing =====
-    
-    //額外維護一個 tmp_score [nr_dpus][max_seq_per_dpu][8]，並且在特定的 idx 直接複製對應的 hmm_score
-    uint8_t *tmp_hmm_score_for_dpu = malloc(N_CHUNKS * max_seq_per_dpu * 8);
-    if (tmp_hmm_score_for_dpu == NULL)
-    {
-      perror("Error: malloc for seq_tmp failed\n");
-      exit(1);
-    }
-
-    int offset[N_CHUNKS], dpu_idx = 0, cnt = 0;
-
-    memset(offset, 0, sizeof(offset));
-    for (int i = 0; i < seq_cnt; i++)
-    {
-      while (dpu_idx < N_CHUNKS && (uint64_t)(i - cnt) >= chunk_seq_cnt[dpu_idx]) {
-        cnt += (int)chunk_seq_cnt[dpu_idx];
-        dpu_idx++;
-      }
+      p7_pli_NewSeq(info->pli, dbsq);
+      p7_bg_SetLength(info->bg, dbsq->n);
+      p7_oprofile_ReconfigLength(info->om, dbsq->n);
       
-      size_t base = ((size_t)dpu_idx * max_seq_per_dpu + offset[dpu_idx]) * 8;
-      memcpy(&tmp_hmm_score_for_dpu[base],
-             &hmm_score[i * 8 + 0],
-             8);
-      offset[dpu_idx]++;
-    }
-    
-    free(hmm_score);
+      p7_Pipeline(info->pli, info->om, info->bg, dbsq, NULL, info->th);
 
-    clock_gettime(CLOCK_MONOTONIC, &t_end);
-    elapsed_ms = timespec_diff_ms(&t_start, &t_end);
-    printf("DPU data preprocess took %.3f ms\n", elapsed_ms);
-  
-    // for (int i = 0; i < seq_cnt; i++)
-    // { 
-    //   printf("seq[%d]:\n", i);
-    //   for (int j = 1; j < L[i]; j++)
-    //   {
-    //     printf("%d ", seq_tmp[i][j]);
-    //     if (j % 128 == 0) printf("\n");
-    //   }
-    //   printf("\n\n");
-    // }
-
-    //現在我有 rsc, hmm_score, seq, chunk_len 只剩要傳進去了
-    // FILE *fp = fopen("/home/tsyan/test_tranfer", "a");
-    // if (!fp) {
-    //   perror("fopen");
-    //   return 1;
-    // }
-
-    //測試 sequence 正確性
-    // fprintf(fp, "seq_test:\n");
-    // for (int i = 0; i < 384; i++)
-    // {
-    //   fprintf(fp, "dpu_%d: ", i);
-    //   for (int j = 0; j <= L[i]; j++)
-    //   {
-    //     fprintf(fp, "%d ", seq_tmp[i * CHUNK_CAP + j]);
-    //   }
-    //   fprintf(fp, "\n");
-    // }
-
-    //測試 chunck_len
-    // for (int i = 0; i < 384; i++) {
-    //   fprintf(fp, "dpu_%d_chunk_len: %ld\n", i, chunk_len[i]);
-    // }
-
-    //測試參數
-    // for (int i = 0; i < 384; i++) {
-    //   fprintf(fp, "hmm_score: ");
-    //   for (int j = 0; j < 8; j++) {
-    //     fprintf(fp, "%d ", tmp_hmm_score_for_dpu[i * 8000 + 0 * 8 +j]);
-    //   }
-    //   fprintf(fp, "\n");
-    // }  
-    // fclose(fp);
-    
-    fprintf(stderr, "DPU_start\n");
-
-    // 記錄開始時間
-    clock_gettime(CLOCK_MONOTONIC, &t_start);
-    
-    DPU_FOREACH(set, dpu, each_dpu) {
-      DPU_ASSERT(dpu_prepare_xfer(dpu, &rsc_test));
-    }
-    DPU_ASSERT(dpu_push_xfer(set, DPU_XFER_TO_DPU, "rsc", 0, 27 *Q *16, DPU_XFER_DEFAULT));
-
-    DPU_FOREACH(set, dpu, each_dpu) {
-      DPU_ASSERT(dpu_prepare_xfer(dpu, &tmp_hmm_score_for_dpu[each_dpu * max_seq_per_dpu * 8]));
-    }
-    DPU_ASSERT(dpu_push_xfer(set, DPU_XFER_TO_DPU, "hmm_score", 0, max_seq_per_dpu * 8, DPU_XFER_DEFAULT));
-
-    DPU_FOREACH(set, dpu, each_dpu) {
-      DPU_ASSERT(dpu_prepare_xfer(dpu, &seq_tmp[each_dpu * CHUNK_CAP]));
-    }
-    DPU_ASSERT(dpu_push_xfer(set, DPU_XFER_TO_DPU, "seq", 0, CHUNK_CAP, DPU_XFER_DEFAULT));
-
-    DPU_FOREACH(set, dpu, each_dpu) {
-      DPU_ASSERT(dpu_prepare_xfer(dpu, &L_tmp[each_dpu * max_seq_per_dpu]));
-    }
-    DPU_ASSERT(dpu_push_xfer(set, DPU_XFER_TO_DPU, "L", 0, max_seq_per_dpu * sizeof(int), DPU_XFER_DEFAULT));
-
-    DPU_FOREACH(set, dpu, each_dpu) {
-      DPU_ASSERT(dpu_prepare_xfer(dpu, &chunk_seq_cnt[each_dpu]));
-    }
-    DPU_ASSERT(dpu_push_xfer(set, DPU_XFER_TO_DPU, "seq_cnt", 0, 8, DPU_XFER_DEFAULT));
-
-    clock_gettime(CLOCK_MONOTONIC, &t_end);
-    elapsed_ms = timespec_diff_ms(&t_start, &t_end);
-    printf("DPU data transfer took %.3f ms\n", elapsed_ms);
-
-    clock_gettime(CLOCK_MONOTONIC, &t_start);
-
-    DPU_ASSERT(dpu_launch(set, DPU_SYNCHRONOUS));
-
-    clock_gettime(CLOCK_MONOTONIC, &t_end);
-    elapsed_ms = timespec_diff_ms(&t_start, &t_end);
-    printf("DPU execution took %.3f ms\n", elapsed_ms);    
-
-    clock_gettime(CLOCK_MONOTONIC, &t_start);
-
-    DPU_FOREACH(set, dpu, each_dpu) {
-      DPU_ASSERT(dpu_prepare_xfer(dpu, &ans[each_dpu * max_seq_per_dpu]));
-    }
-    DPU_ASSERT(dpu_push_xfer(set, DPU_XFER_FROM_DPU, "xj", 0, max_seq_per_dpu * sizeof(*ans), DPU_XFER_DEFAULT));
-
-    // 記錄結束時間
-    clock_gettime(CLOCK_MONOTONIC, &t_end);
-    
-    fprintf(stderr, "DPU_end\n");
-
-    // 計算並印出耗時
-    elapsed_ms = timespec_diff_ms(&t_start, &t_end);
-    printf("DPU data send back took %.3f ms\n", elapsed_ms);
-
-    free(L_tmp);
-
-    //改成針對儲存的位置直接用 ans 計算結果，這樣就不用多餘的操作跟空間了
-
-    clock_gettime(CLOCK_MONOTONIC, &t_start);
-
-    int seq_num[nr_dpus];
-    dpu_idx = 0;
-    cnt = 0;
-    
-    memset(seq_num, 0, sizeof(int) * nr_dpus);
-
-    for (int i = 0; i < seq_cnt; i++)
-    {
-      uint16_t ans_tmp = 0;
-
-      // 找到 i 落在哪個 dpu_idx
-      while (dpu_idx < (int)nr_dpus &&
-            (uint64_t)(i - (int)cnt) >= chunk_seq_cnt[dpu_idx]) {
-          cnt += chunk_seq_cnt[dpu_idx];
-          dpu_idx++;
-      }
-
-      int local = i - (int)cnt;
-      ans_tmp = ans[dpu_idx * max_seq_per_dpu + (size_t)local];
-
-      if (ans_tmp >= 255)
-        usc[i] = eslINFINITY;
-      else
-      {
-        //已經把答案調整到正確，都是因為 p7_oprofile_ReconfigLength() 這個 function 每次每次被呼叫就會改到 global 的 tcb_b 導致算錯。
-        //這個 function 主要在根據 sequence 長度最佳化 HMM 從狀態 C 跳回 B 機率，會根據 sequence 的長度來調整。
-        p7_oprofile_ReconfigLength(info->om, tmp[i]->n);  
-        usc[i] = ((float) (ans_tmp - info->om->tjb_b) - (float) info->om->base_b);
-        usc[i] /= info->om->scale_b;
-        usc[i] -= 3.0;
-      }
-
-    }
-
-    free(seq_tmp);
-    free(tmp_hmm_score_for_dpu);
-
-    clock_gettime(CLOCK_MONOTONIC, &t_end);
-    elapsed_ms = timespec_diff_ms(&t_start, &t_end);
-    printf("DPU data reorder and get results took %.3f ms\n", elapsed_ms);
-
-    for (int i = 0; i < seq_cnt; i++) {
-      p7_bg_SetLength(info->bg, tmp[i]->n);
-      p7_oprofile_ReconfigLength(info->om, tmp[i]->n);
-      p7_Pipeline(info->pli, info->om, info->bg, tmp[i], NULL,info->th, usc[i]);
+      seq_cnt++;
+      esl_sq_Reuse(dbsq);
       p7_pipeline_Reuse(info->pli);
-    }
-    
-    for (int i = 0; i < seq_cnt; i++)
-      esl_sq_Reuse(tmp[i]);
-    
-    total_done += seq_cnt;
-    seq_cnt = 0;
-    L_curr = 0;
   }
 
-  DPU_ASSERT(dpu_free(set));
-
-  free(ans);
-  free(usc);
-  free(L);
-
-  if (n_targetseqs!=-1 && total_done == n_targetseqs)
-      sstatus = eslEOF;
-
-  for (int i = 0; i < max_seq; i++) {
-    esl_sq_Destroy(tmp[i]);
-  }
+  if (n_targetseqs!=-1 && seq_cnt==n_targetseqs)
+    sstatus = eslEOF;
 
   esl_sq_Destroy(dbsq);
 
@@ -1886,10 +1384,6 @@ pipeline_thread(void *arg)
   ESL_SQ_BLOCK  *block = NULL;
   void          *newBlock;
   
-  //time test
-  struct timespec t_start, t_end;
-  double elapsed_ms = 0.0;
-
   impl_Init();
 
   obj = (ESL_THREADS *) arg;
@@ -1912,16 +1406,8 @@ pipeline_thread(void *arg)
 	  p7_pli_NewSeq(info->pli, dbsq);
 	  p7_bg_SetLength(info->bg, dbsq->n);
 	  p7_oprofile_ReconfigLength(info->om, dbsq->n);
-
-    clock_gettime(CLOCK_MONOTONIC, &t_start);
-
-    float usc;
-    p7_MSVFilter(dbsq->dsq, dbsq->n, info->om, info->pli->oxf, &usc);
-
-    clock_gettime(CLOCK_MONOTONIC, &t_end);
-    elapsed_ms += timespec_diff_ms(&t_start, &t_end);
-
-	  p7_Pipeline(info->pli, info->om, info->bg, dbsq, NULL, info->th, usc);
+	  
+	  p7_Pipeline(info->pli, info->om, info->bg, dbsq, NULL, info->th);
 	  
 	  esl_sq_Reuse(dbsq);
 	  p7_pipeline_Reuse(info->pli);
@@ -1937,7 +1423,6 @@ pipeline_thread(void *arg)
   if (status != eslOK) esl_fatal("Work queue worker failed");
 
   esl_threads_Finished(obj, workeridx);
-  printf(" multi-core MSVfilter took %.3f ms\n", elapsed_ms);
   return;
 }
 #endif   /* HMMER_THREADS */
