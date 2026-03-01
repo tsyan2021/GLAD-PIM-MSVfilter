@@ -2,12 +2,12 @@
 
 ![](http://img.shields.io/badge/license-BSD-brightgreen.svg)
 
-GLAD-PIM-MSVfilter provides a **DPU-accelerated** variant of HMMER’s `hmmsearch`,
-named **`hmmsearch_dpu`**, using a hybrid CPU+DPU execution model. The DPU side
-runs a PIM-optimized MSV filter kernel compiled into a DPU binary (**`PIM-MSVfilter`**).
+GLAD-PIM-MSVfilter provides a DPU-accelerated variant of HMMER’s `hmmsearch`,
+named `hmmsearch_dpu`, using a hybrid CPU+DPU execution model. The DPU side runs
+a PIM-optimized MSV filter kernel compiled into a DPU binary (`PIM-MSVfilter`).
 
-This repository is intended for building and running `hmmsearch_dpu` against
-HMM profiles (`.hmm`) and FASTA sequence databases (`.fasta`).
+This repository is intended for building and running `hmmsearch_dpu` against HMM
+profiles (`.hmm`) and FASTA sequence databases (`.fasta`).
 
 ---
 
@@ -17,12 +17,15 @@ You need to clone this repository, then clone Easel (a required dependency) into
 the project directory, then build the host-side binary (`hmmsearch_dpu`) using
 the provided Makefile.
 
+```bash
 % git clone https://github.com/tsyan2021/GLAD-PIM-MSVfilter.git
-  % cd GLAD-PIM-MSVfilter
-  % git clone https://github.com/EddyRivasLab/easel
-  % autoconf
-  % ./configure
-  % (cd src; make -f Makefile.hmmsearch_dpu -j)
+% cd GLAD-PIM-MSVfilter
+% git clone https://github.com/EddyRivasLab/easel
+% autoconf
+% ./configure
+% cd src
+% make -f Makefile.hmmsearch_dpu -j
+```
 
 After a successful build, the executable `hmmsearch_dpu` will be created under
 `src/`.
@@ -33,15 +36,14 @@ After a successful build, the executable `hmmsearch_dpu` will be created under
 
 Compile the DPU-side program from `PIM-MSVfilter.c`, specifying the number of
 tasklets:
+```bash
 % dpu-upmem-dpurte-clang -DNR_TASKLETS=<tasklets number> -g -O2 -o PIM-MSVfilter PIM-MSVfilter.c
-
+```
 Example:
+```bash
 % cd src
 % ./hmmbuild <hmm file> <alignment input>
-
-`<alignment input>` is typically a Stockholm file (`.sto`) or another supported
-alignment format.
-
+```
 ---
 
 ### to run `hmmsearch_dpu`:
@@ -50,11 +52,12 @@ alignment format.
 same directory before running.
 
 Command template:
-% ./hmmsearch_dpu --cpu 8 <hmm file> <sequences fasta> > <output>
-
+```bash
+% ./hmmsearch_dpu --cpu 8 <hmm file> <sequences fasta> > <output file>
+```
 Notes on `--cpu`:
 - `--cpu 0`  : workload is executed entirely on the DPU
-- `--cpu >0` : use multiple CPU threads (hybrid CPU+DPU execution)
+- `--cpu > 0` : use multiple CPU threads (hybrid CPU+DPU execution)
 
 ---
 
