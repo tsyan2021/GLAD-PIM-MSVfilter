@@ -30,14 +30,14 @@
 #include "hmmer.h"
 #include "impl_sse.h"
 
-// DPU
-#include <assert.h>
-#include <dpu.h>
-#include <dpu_log.h>
+// // DPU
+// #include <assert.h>
+// #include <dpu.h>
+// #include <dpu_log.h>
 
-#ifndef DPU_BINARY
-#define DPU_BINARY "./test"
-#endif
+// #ifndef DPU_BINARY
+// #define DPU_BINARY "./test"
+// #endif
 
 /*****************************************************************
  * 1. The p7_MSVFilter() DP implementation.
