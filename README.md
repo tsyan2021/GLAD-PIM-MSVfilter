@@ -21,6 +21,7 @@ the provided Makefile.
 % git clone https://github.com/EddyRivasLab/easel
 % autoconf
 % ./configure
+% make
 % cd src
 % make -f Makefile.hmmsearch_dpu -j
 ```
@@ -29,6 +30,12 @@ After a successful build, the executable `hmmsearch_dpu` will be created under
 `src/`.
 
 ---
+### to build the HMM profiles (`.hmm`):
+
+Example:
+```bash
+% ./hmmbuild <hmm file> <alignment input>
+```
 
 ### to build the DPU binary (PIM MSV filter):
 
@@ -36,11 +43,6 @@ Compile the DPU-side program from `PIM-MSVfilter.c`, specifying the number of
 tasklets:
 ```bash
 % dpu-upmem-dpurte-clang -DNR_TASKLETS=<tasklets number> -g -O2 -o PIM-MSVfilter PIM-MSVfilter.c
-```
-Example:
-```bash
-% cd src
-% ./hmmbuild <hmm file> <alignment input>
 ```
 ---
 
