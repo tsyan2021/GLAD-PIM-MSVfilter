@@ -34,6 +34,7 @@ After a successful build, the executable `hmmsearch_dpu` will be created under
 
 Example:
 ```bash
+% cd src
 % ./hmmbuild <hmm file> <alignment input>
 ```
 
