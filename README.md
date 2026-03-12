@@ -1,3 +1,4 @@
+![](http://img.shields.io/badge/license-BSD-brightgreen.svg)
 ## GLAD-PIM-MSVfilter
 
 GLAD-PIM-MSVfilter provides a DPU-accelerated variant of HMMER’s `hmmsearch`,
