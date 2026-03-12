@@ -50,6 +50,7 @@
 
 #define ratio 0.1
 #define dpu_num 2042
+#define MAXLEN 2013265920
 
 typedef struct {
 #ifdef HMMER_THREADS
@@ -1373,7 +1374,7 @@ serial_loop(WORKER_INFO *info, ESL_SQFILE *dbfp, int n_targetseqs)
   int total_done = 0;
   long long L_curr = 0;
   u_int8_t rsc_test[27][Q*16]; //hmm
-  long long max_len = 2013265920;
+  long long max_len = MAXLEN;
   int max_seq_per_dpu = 10000;
   struct mallinfo mi = mallinfo();
   struct timespec t_start, t_end;
